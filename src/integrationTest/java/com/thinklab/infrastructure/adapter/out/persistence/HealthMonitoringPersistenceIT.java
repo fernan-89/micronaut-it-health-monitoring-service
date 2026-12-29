@@ -1,5 +1,6 @@
 package com.thinklab.infrastructure.adapter.out.persistence;
 
+import com.thinklab.kit.test.Containers;
 import com.mongodb.reactivestreams.client.MongoClient;
 import com.thinklab.domain.exception.DuplicateHealthCheckException;
 import com.thinklab.domain.exception.InvalidHealthCheckStatusException;
@@ -46,7 +47,7 @@ class HealthMonitoringPersistenceIT implements TestPropertyProvider {
 
     @Override
     public Map<String, String> getProperties() {
-        return Map.of("mongodb.uri", MongoContainer.uri(DATABASE), "thinklab.health-monitoring.scheduler-enabled", "false");
+        return Map.of("mongodb.uri", Containers.mongoUri(DATABASE), "thinklab.health-monitoring.scheduler-enabled", "false");
     }
 
     @Inject HealthCheckRepository checks;
