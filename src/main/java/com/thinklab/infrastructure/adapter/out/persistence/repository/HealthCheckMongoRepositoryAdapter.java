@@ -1,15 +1,11 @@
 package com.thinklab.infrastructure.adapter.out.persistence.repository;
 
-import com.mongodb.ConnectionString;
-import com.mongodb.MongoClientSettings;
-import com.mongodb.MongoWriteException;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.PushOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.Updates;
-import com.mongodb.reactivestreams.client.MongoClient;
 import com.mongodb.reactivestreams.client.MongoCollection;
 import com.thinklab.domain.exception.DuplicateHealthCheckException;
 import com.thinklab.domain.exception.InvalidHealthCheckStatusException;
@@ -19,11 +15,9 @@ import com.thinklab.domain.repository.HealthCheckRepository;
 import com.thinklab.infrastructure.adapter.out.persistence.entity.HealthCheckDocument;
 import com.thinklab.infrastructure.adapter.out.persistence.entity.HealthCheckDocument.AuditEntryDocument;
 import com.thinklab.infrastructure.adapter.out.persistence.entity.HealthCheckDocument.HealthCheckPersistenceMapper;
-import io.micronaut.context.annotation.Property;
+import com.thinklab.kit.data.MongoFailures;
+import com.thinklab.kit.data.ServiceDatabase;
 import jakarta.inject.Singleton;
-import org.bson.codecs.configuration.CodecRegistries;
-import org.bson.codecs.configuration.CodecRegistry;
-import org.bson.codecs.pojo.PojoCodecProvider;
 import org.bson.conversions.Bson;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,7 +27,6 @@ import reactor.core.publisher.Mono;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -46,30 +39,20 @@ import java.util.UUID;
 public class HealthCheckMongoRepositoryAdapter implements HealthCheckRepository {
 
     private static final Logger log = LoggerFactory.getLogger(HealthCheckMongoRepositoryAdapter.class);
-    static final String DEFAULT_DATABASE = "thinklab_it_health_monitoring_db";
     static final String COLLECTION_NAME = "health_checks";
-    static final int DUPLICATE_KEY = 11000;
     /** A claimed check is not due again for this long unless its result is recorded sooner; longer than the longest probe. */
     static final long LEASE_SECONDS = 60;
     private static final String FIELD_ID = "_id";
     private static final String FIELD_ORGANISATION = "organisationId";
 
-    private static final CodecRegistry POJO_CODEC_REGISTRY = CodecRegistries.fromRegistries(
-            MongoClientSettings.getDefaultCodecRegistry(),
-            CodecRegistries.fromProviders(PojoCodecProvider.builder().automatic(true).build())
-    );
+    private final ServiceDatabase database;
 
-    private final MongoClient mongoClient;
-    private final String database;
-
-    public HealthCheckMongoRepositoryAdapter(MongoClient mongoClient, @Property(name = "mongodb.uri") String mongoUri) {
-        this.mongoClient = mongoClient;
-        String configured = new ConnectionString(Objects.requireNonNull(mongoUri, "mongodb.uri cannot be null.")).getDatabase();
-        this.database = configured != null ? configured : DEFAULT_DATABASE;
+    public HealthCheckMongoRepositoryAdapter(ServiceDatabase database) {
+        this.database = database;
     }
 
     private MongoCollection<HealthCheckDocument> getCollection() {
-        return mongoClient.getDatabase(database).getCollection(COLLECTION_NAME, HealthCheckDocument.class).withCodecRegistry(POJO_CODEC_REGISTRY);
+        return database.collection(COLLECTION_NAME, HealthCheckDocument.class);
     }
 
     @Override
@@ -78,8 +61,7 @@ public class HealthCheckMongoRepositoryAdapter implements HealthCheckRepository 
 
         return Mono.from(getCollection().insertOne(HealthCheckPersistenceMapper.toDocument(check)))
                 .map(result -> check)
-                .onErrorMap(MongoWriteException.class, error -> error.getError().getCode() == DUPLICATE_KEY
-                        ? new DuplicateHealthCheckException("A health check named '" + check.getName() + "' already exists in this organisation.") : error);
+                .onErrorMap(MongoFailures::isDuplicateKey, error -> new DuplicateHealthCheckException("A health check named '" + check.getName() + "' already exists in this organisation."));
     }
 
     @Override
@@ -134,8 +116,7 @@ public class HealthCheckMongoRepositoryAdapter implements HealthCheckRepository 
                 .flatMap(result -> result.getMatchedCount() == 0
                         ? Mono.error(new InvalidHealthCheckStatusException("HealthCheck was changed by someone else while this change was being recorded; read it again and retry."))
                         : Mono.<Void>empty())
-                .onErrorMap(MongoWriteException.class, error -> error.getError().getCode() == DUPLICATE_KEY
-                        ? new DuplicateHealthCheckException("A health check named '" + check.getName() + "' already exists in this organisation.") : error);
+                .onErrorMap(MongoFailures::isDuplicateKey, error -> new DuplicateHealthCheckException("A health check named '" + check.getName() + "' already exists in this organisation."));
     }
 
     @Override

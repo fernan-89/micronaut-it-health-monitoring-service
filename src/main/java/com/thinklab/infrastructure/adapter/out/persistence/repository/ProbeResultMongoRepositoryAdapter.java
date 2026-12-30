@@ -1,20 +1,17 @@
 package com.thinklab.infrastructure.adapter.out.persistence.repository;
 
-import com.mongodb.ConnectionString;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Sorts;
-import com.mongodb.reactivestreams.client.MongoClient;
 import com.mongodb.reactivestreams.client.MongoCollection;
 import com.thinklab.domain.model.ProbeResult;
 import com.thinklab.domain.repository.ProbeResultRepository;
-import io.micronaut.context.annotation.Property;
+import com.thinklab.kit.data.ServiceDatabase;
 import jakarta.inject.Singleton;
 import org.bson.Document;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Date;
-import java.util.Objects;
 import java.util.UUID;
 
 /** The expiring history of probe results: one small document per probe (a TTL index on {@code at} removes it), read newest first. */
@@ -23,17 +20,14 @@ public class ProbeResultMongoRepositoryAdapter implements ProbeResultRepository 
 
     static final String COLLECTION_NAME = "probe_results";
 
-    private final MongoClient mongoClient;
-    private final String database;
+    private final ServiceDatabase database;
 
-    public ProbeResultMongoRepositoryAdapter(MongoClient mongoClient, @Property(name = "mongodb.uri") String mongoUri) {
-        this.mongoClient = mongoClient;
-        String configured = new ConnectionString(Objects.requireNonNull(mongoUri, "mongodb.uri cannot be null.")).getDatabase();
-        this.database = configured != null ? configured : HealthCheckMongoRepositoryAdapter.DEFAULT_DATABASE;
+    public ProbeResultMongoRepositoryAdapter(ServiceDatabase database) {
+        this.database = database;
     }
 
     private MongoCollection<Document> getCollection() {
-        return mongoClient.getDatabase(database).getCollection(COLLECTION_NAME);
+        return database.collection(COLLECTION_NAME);
     }
 
     @Override

@@ -3,10 +3,8 @@ package com.thinklab.infrastructure.adapter.out.persistence;
 import com.mongodb.MongoWriteException;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
-import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.result.InsertOneResult;
 import com.mongodb.client.result.UpdateResult;
-import com.mongodb.MongoTimeoutException;
 import com.mongodb.reactivestreams.client.FindPublisher;
 import com.mongodb.reactivestreams.client.MongoClient;
 import com.mongodb.reactivestreams.client.MongoCollection;
@@ -23,6 +21,7 @@ import com.thinklab.infrastructure.adapter.out.persistence.entity.HealthCheckDoc
 import com.thinklab.infrastructure.adapter.out.persistence.entity.HealthCheckDocument.HealthCheckPersistenceMapper;
 import com.thinklab.infrastructure.adapter.out.persistence.repository.HealthCheckMongoRepositoryAdapter;
 import com.thinklab.infrastructure.adapter.out.persistence.repository.ProbeResultMongoRepositoryAdapter;
+import com.thinklab.kit.data.ServiceDatabase;
 import org.bson.BsonDocument;
 import org.bson.BsonObjectId;
 import org.bson.Document;
@@ -72,9 +71,9 @@ class HealthPersistenceTest {
         checks = mock(MongoCollection.class);
         results = mock(MongoCollection.class);
         when(client.getDatabase("hlm_test")).thenReturn(database);
-        when(client.getDatabase("thinklab_it_health_monitoring_db")).thenReturn(database);
         when(database.getCollection("health_checks", HealthCheckDocument.class)).thenReturn(checks);
-        when(database.getCollection("probe_results")).thenReturn(results);
+        when(database.getCollection("probe_results", Document.class)).thenReturn(results);
+        when(results.withCodecRegistry(any())).thenReturn(results);
         when(checks.withCodecRegistry(any())).thenReturn(checks);
     }
 
@@ -155,7 +154,7 @@ class HealthPersistenceTest {
         HealthCheck check = check();
         when(checks.insertOne(any(HealthCheckDocument.class))).thenReturn(Mono.just(InsertOneResult.acknowledged(new BsonObjectId(new ObjectId()))));
         finds(checks, found -> HealthCheckPersistenceMapper.toDocument((HealthCheck) found), check);
-        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(client, URI);
+        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(new ServiceDatabase(client, URI));
 
         StepVerifier.create(adapter.create(check)).expectNext(check).verifyComplete();
         StepVerifier.create(adapter.findById(check.getId(), org)).assertNext(found -> assertEquals(check.getId(), found.getId())).verifyComplete();
@@ -172,12 +171,12 @@ class HealthPersistenceTest {
     }
 
     @Test
-    @DisplayName("a duplicate name is a 409 of the domain, whether on create or on a rename; any other write error passes through; the URI may omit the database")
+    @DisplayName("a duplicate name is a 409 of the domain, whether on create or on a rename; any other write error passes through")
     void duplicates() {
         HealthCheck check = check();
         when(checks.insertOne(any(HealthCheckDocument.class))).thenReturn(Mono.error(writeError(11000))).thenReturn(Mono.error(writeError(1)));
         when(checks.updateOne(any(Bson.class), any(Bson.class))).thenReturn(Mono.error(writeError(11000))).thenReturn(Mono.error(writeError(2)));
-        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(client, "mongodb://localhost:27017");
+        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(new ServiceDatabase(client, URI));
 
         StepVerifier.create(adapter.create(check)).expectError(DuplicateHealthCheckException.class).verify();
         StepVerifier.create(adapter.create(check)).expectError(MongoWriteException.class).verify();
@@ -193,7 +192,7 @@ class HealthPersistenceTest {
                 .thenReturn(Mono.just(UpdateResult.acknowledged(1, 1L, null)))
                 .thenReturn(Mono.just(UpdateResult.acknowledged(1, 1L, null)))
                 .thenReturn(Mono.just(UpdateResult.acknowledged(0, 0L, null)));
-        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(client, URI);
+        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(new ServiceDatabase(client, URI));
 
         StepVerifier.create(adapter.save(check, 4, check.getAuditTrail().get(1))).verifyComplete();
         StepVerifier.create(adapter.save(check, 4, null)).verifyComplete();
@@ -217,7 +216,7 @@ class HealthPersistenceTest {
                 .thenReturn(Mono.just(HealthCheckPersistenceMapper.toDocument(a)))
                 .thenReturn(Mono.just(HealthCheckPersistenceMapper.toDocument(b)))
                 .thenReturn(Mono.empty());
-        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(client, URI);
+        HealthCheckMongoRepositoryAdapter adapter = new HealthCheckMongoRepositoryAdapter(new ServiceDatabase(client, URI));
 
         StepVerifier.create(adapter.claimDue(now, 5))
                 .assertNext(claimed -> assertEquals(a.getId(), claimed.getId()))
@@ -237,10 +236,9 @@ class HealthPersistenceTest {
         Document stored = new Document("checkId", checkId).append("organisationId", org).append("at", Date.from(now)).append("ok", false).append("statusCode", null)
                 .append("latencyMillis", 12L).append("error", "timeout");
         finds(results, found -> (Document) found, stored);
-        ProbeResultMongoRepositoryAdapter adapter = new ProbeResultMongoRepositoryAdapter(client, "mongodb://localhost:27017");
+        ProbeResultMongoRepositoryAdapter adapter = new ProbeResultMongoRepositoryAdapter(new ServiceDatabase(client, URI));
 
         StepVerifier.create(adapter.add(checkId, org, ProbeResult.down(now, 12, ProbeResult.TIMEOUT, null))).verifyComplete();
-        new ProbeResultMongoRepositoryAdapter(client, URI);
         StepVerifier.create(adapter.findRecent(checkId, org, 10)).assertNext(result -> {
             assertEquals(now, result.at());
             assertEquals(false, result.ok());
@@ -254,50 +252,5 @@ class HealthPersistenceTest {
         assertEquals(checkId, inserted.getValue().get("checkId"));
         assertEquals("timeout", inserted.getValue().get("error"));
         assertTrue(inserted.getValue().get("at") instanceof Date);
-    }
-
-    // ------------------------------------------------------------------ Indexes
-
-    @Test
-    @DisplayName("startup creates the unique name, the claim, the filter, the history and the TTL indexes")
-    void indexes() {
-        MongoDatabase database = mock(MongoDatabase.class);
-        MongoCollection<Document> checkIndexes = mock(MongoCollection.class);
-        MongoCollection<Document> resultIndexes = mock(MongoCollection.class);
-        when(client.getDatabase("tenant_hlm")).thenReturn(database);
-        when(database.getCollection("health_checks")).thenReturn(checkIndexes);
-        when(database.getCollection("probe_results")).thenReturn(resultIndexes);
-        when(checkIndexes.createIndex(any(), any(IndexOptions.class))).thenReturn(Mono.just("ok"));
-        when(resultIndexes.createIndex(any(), any(IndexOptions.class))).thenReturn(Mono.just("ok"));
-
-        new com.thinklab.infrastructure.adapter.out.persistence.repository.HealthMonitoringIndexInitializer(client, "mongodb://mongo:27017/tenant_hlm")
-                .onApplicationEvent(mock(io.micronaut.context.event.StartupEvent.class));
-
-        ArgumentCaptor<IndexOptions> checkOptions = ArgumentCaptor.forClass(IndexOptions.class);
-        verify(checkIndexes, times(4)).createIndex(any(), checkOptions.capture());
-        assertTrue(checkOptions.getAllValues().get(0).isUnique());
-        assertEquals("organisationId_1_name_1", checkOptions.getAllValues().get(0).getName());
-        ArgumentCaptor<IndexOptions> resultOptions = ArgumentCaptor.forClass(IndexOptions.class);
-        verify(resultIndexes, times(2)).createIndex(any(), resultOptions.capture());
-        assertEquals(7, resultOptions.getAllValues().get(1).getExpireAfter(java.util.concurrent.TimeUnit.DAYS));
-    }
-
-    @Test
-    @DisplayName("fail-open: an unreachable server or a rejected index is logged, never propagated; the URI may omit the database; arguments are null-checked")
-    void indexesFailOpen() {
-        MongoDatabase database = mock(MongoDatabase.class);
-        MongoCollection<Document> collection = mock(MongoCollection.class);
-        when(client.getDatabase("thinklab_it_health_monitoring_db")).thenReturn(database);
-        when(database.getCollection(any(String.class))).thenReturn(collection);
-        when(collection.createIndex(any(), any(IndexOptions.class))).thenReturn(Mono.error(new MongoTimeoutException("no server")))
-                .thenReturn(Mono.error(new IllegalStateException("rejected"))).thenReturn(Mono.just("ok"));
-        var initializer = new com.thinklab.infrastructure.adapter.out.persistence.repository.HealthMonitoringIndexInitializer(client, "mongodb://mongo:27017");
-
-        initializer.onApplicationEvent(mock(io.micronaut.context.event.StartupEvent.class));
-
-        verify(collection, times(6)).createIndex(any(), any(IndexOptions.class));
-        assertThrows(NullPointerException.class, () -> initializer.onApplicationEvent(null));
-        assertThrows(NullPointerException.class, () -> new com.thinklab.infrastructure.adapter.out.persistence.repository.HealthMonitoringIndexInitializer(null, URI));
-        assertThrows(NullPointerException.class, () -> new com.thinklab.infrastructure.adapter.out.persistence.repository.HealthMonitoringIndexInitializer(client, null));
     }
 }
